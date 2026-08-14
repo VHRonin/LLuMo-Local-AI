@@ -7,6 +7,9 @@ class NativeLib {
      * which is packaged with this application.
      */
     external fun stringFromJNI(): String
+    external fun loadModel(path: String): Long
+    external fun generate(handle: Long, prompt: String): String
+    external fun freeModel(handle: Long)
 
     companion object {
         // Used to load the 'native_llama' library on application startup.
