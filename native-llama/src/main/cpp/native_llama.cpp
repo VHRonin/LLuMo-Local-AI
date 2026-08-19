@@ -32,3 +32,21 @@ extern "C" JNIEXPORT void JNICALL
 Java_com_example_native_1llama_NativeLib_freeModel(JNIEnv*, jobject, jlong handle) {
     delete reinterpret_cast<LlamaSession*>(handle);
 }
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_example_native_1llama_NativeLib_generateStreaming(
+        JNIEnv* env, jobject, jlong handle, jstring prompt, jint nPredict, jobject callback) {
+const char* p = env->GetStringUTFChars(prompt, nullptr);
+
+jclass callbackClass = env->GetObjectClass(callback);
+jmethodID onTokenMethod = env->GetMethodID(callbackClass, "onToken", "(Ljava/lang/String;)V");
+
+auto onToken = [&](const std::string& piece) {
+    jstring jPiece = env->NewStringUTF(piece.c_str());
+    env->CallVoidMethod(callback, onTokenMethod, jPiece);
+    env->DeleteLocalRef(jPiece);
+};
+
+reinterpret_cast<LlamaSession*>(handle)->generateStreaming(p, nPredict, onToken);
+env->ReleaseStringUTFChars(prompt, p);
+}

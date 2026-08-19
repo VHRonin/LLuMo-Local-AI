@@ -34,10 +34,10 @@ class MainViewModel : ViewModel() {
 
     fun generate(prompt: String) {
         viewModelScope.launch {
-            result.value = "Генерация..."
+            result.value = ""
             try {
-                modelInteractor.streamCompletion(prompt).collect { text ->
-                    result.value = text
+                modelInteractor.streamCompletion(prompt).collect { token ->
+                    result.value += token
                 }
             } catch (e: Exception) {
                 result.value = "Ошибка: ${e.message}"
