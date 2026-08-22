@@ -7,9 +7,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.gestures.scrollable
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -51,10 +54,12 @@ class MainActivity : ComponentActivity() {
                 uri?.let { viewModel.pickModel(it, "Qwen3-0.6B-Q2_K.gguf") }
             }
 
+            val scrollState = rememberScrollState()
+
             LLuMoTheme {
                 Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
                     ChatScreen(
-                        modifier = Modifier.padding(innerPadding),
+                        modifier = Modifier.padding(innerPadding).verticalScroll(scrollState),
                         status = viewModel.status.value,
                         result = viewModel.result.value,
                         onPickModel = { launcher.launch(arrayOf("application/octet-stream")) },

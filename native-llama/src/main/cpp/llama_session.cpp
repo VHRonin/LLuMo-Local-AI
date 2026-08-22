@@ -60,6 +60,25 @@ std::string LlamaSession::generate(const std::string& userPrompt, int nPredict) 
     return result;
 }
 
+static bool isUtf8Complete(const std::string& s) {
+    if (s.empty()) return true;
+    int i = (int)s.size() - 1;
+    int contBytes = 0;
+    while (i >= 0 && (((unsigned char)s[i]) & 0xC0) == 0x80) { // байт-продолжение: 10xxxxxx
+        contBytes++;
+        i--;
+    }
+    if (i < 0) return false;
+    unsigned char lead = (unsigned char)s[i];
+    int expected;
+    if ((lead & 0x80) == 0x00) expected = 1;       // ASCII
+    else if ((lead & 0xE0) == 0xC0) expected = 2;
+    else if ((lead & 0xF0) == 0xE0) expected = 3;
+    else if ((lead & 0xF8) == 0xF0) expected = 4;
+    else return false;
+    return (contBytes + 1) == expected;
+}
+
 void LlamaSession::generateStreaming(const std::string& userPrompt, int nPredict, const TokenCallback& onToken) {
     if (!model) return;
     std::string prompt =
@@ -93,7 +112,9 @@ void LlamaSession::generateStreaming(const std::string& userPrompt, int nPredict
     llama_sampler_chain_add(smpl, llama_sampler_init_dist(LLAMA_DEFAULT_SEED));
 
     llama_batch batch = llama_batch_get_one(tokens.data(), (int)tokens.size());
-    std::string result;
+//    std::string result;
+
+    std::string pending;   // буфер незавершённых байт
 
     for (int n_pos = 0; n_pos + batch.n_tokens < n_prompt + nPredict; ) {
         if (llama_decode(ctx, batch)) break;
@@ -104,10 +125,18 @@ void LlamaSession::generateStreaming(const std::string& userPrompt, int nPredict
 
         char buf[128];
         int n = llama_token_to_piece(vocab, id, buf, sizeof(buf), 0, true);
-        onToken(std::string(buf, n));   // ← ключевое отличие
+        pending.append(buf, n);
+
+        if (isUtf8Complete(pending)) {
+            onToken(pending);
+            pending.clear();
+        }
+        // если не завершён — просто копим дальше, к следующему токену
 
         batch = llama_batch_get_one(&id, 1);
     }
+
+    if (!pending.empty()) onToken(pending); // остаток на выходе из цикла
 
     llama_sampler_free(smpl);
     llama_free(ctx);
