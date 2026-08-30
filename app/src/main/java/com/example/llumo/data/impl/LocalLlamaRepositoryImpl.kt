@@ -8,7 +8,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
-import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -19,6 +18,12 @@ class LocalLlamaRepositoryImpl(private val bridge: NativeLib) : InferenceProvide
         if (handle != 0L) bridge.freeModel(handle)
         handle = bridge.loadModel(modelPath)
         require(handle != 0L) { "Не удалось загрузить модель: $modelPath" }
+    }
+
+    override fun startNewChat(systemPrompt: String) {
+        require(handle != 0L) { "Модель не загружена" }
+        val ok = bridge.startChat(handle, systemPrompt, DEFAULT_N_CTX)
+        require(ok) { "Не удалось инициализировать контекст чата" }
     }
 
     override fun streamCompletion(prompt: String): Flow<String> = callbackFlow {
@@ -34,5 +39,9 @@ class LocalLlamaRepositoryImpl(private val bridge: NativeLib) : InferenceProvide
 
     override fun release() {
         if (handle != 0L) { bridge.freeModel(handle); handle = 0 }
+    }
+
+    companion object {
+        private const val DEFAULT_N_CTX = 4096
     }
 }

@@ -7,12 +7,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.gestures.scrollable
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.*
 import androidx.compose.material3.Button
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -30,6 +26,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.llumo.data.impl.FileModelRepositoryImpl
 import com.example.llumo.data.impl.LocalLlamaRepositoryImpl
 import com.example.llumo.domain.impl.ModelInteractorImpl
+import com.example.llumo.domain.model.ChatMessage
+import com.example.llumo.domain.model.Role
 import com.example.llumo.ui.theme.LLuMoTheme
 import com.example.native_llama.NativeLib
 
@@ -40,7 +38,6 @@ class MainActivity : ComponentActivity() {
         setContent {
             val viewModel: MainViewModel = viewModel()
 
-            // remember — создаётся один раз, а не при каждой рекомпозиции
             val modelInteractor = remember {
                 val bridge = LocalLlamaRepositoryImpl(NativeLib())
                 ModelInteractorImpl(FileModelRepositoryImpl(applicationContext), bridge, bridge)
@@ -54,16 +51,15 @@ class MainActivity : ComponentActivity() {
                 uri?.let { viewModel.pickModel(it, "Qwen3-0.6B-Q2_K.gguf") }
             }
 
-            val scrollState = rememberScrollState()
-
             LLuMoTheme {
                 Scaffold(modifier = Modifier.fillMaxSize()) { innerPadding ->
                     ChatScreen(
-                        modifier = Modifier.padding(innerPadding).verticalScroll(scrollState),
+                        modifier = Modifier.padding(innerPadding),
                         status = viewModel.status.value,
-                        result = viewModel.result.value,
+                        messages = viewModel.messages,
                         onPickModel = { launcher.launch(arrayOf("application/octet-stream")) },
-                        onGenerate = { prompt -> viewModel.generate(prompt) }
+                        onNewChat = { viewModel.newChat() },
+                        onSend = { text -> viewModel.send(text) }
                     )
                 }
             }
@@ -75,20 +71,49 @@ class MainActivity : ComponentActivity() {
 fun ChatScreen(
     modifier: Modifier = Modifier,
     status: String,
-    result: String,
+    messages: List<ChatMessage>,
     onPickModel: () -> Unit,
-    onGenerate: (String) -> Unit
+    onNewChat: () -> Unit,
+    onSend: (String) -> Unit
 ) {
     var prompt by rememberSaveable { mutableStateOf("") }
 
-    Column(modifier = modifier.padding(16.dp)) {
+    Column(modifier = modifier.fillMaxSize().padding(16.dp)) {
         Text(text = status)
-        Button(onClick = onPickModel) { Text("Выбрать GGUF-модель") }
 
-        TextField(value = prompt, onValueChange = { prompt = it }, label = { Text("Промпт") })
-        Button(onClick = { onGenerate(prompt) }) { Text("Сгенерировать") }
+        Row {
+            Button(onClick = onPickModel) { Text("Выбрать GGUF-модель") }
+            Button(onClick = onNewChat) { Text("Новый чат") }
+        }
 
-        Text(text = result)
+        LazyColumn(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(messages) { message ->
+                val prefix = when (message.role) {
+                    Role.USER -> "Вы: "
+                    Role.ASSISTANT -> "Модель: "
+                    Role.SYSTEM -> "Система: "
+                }
+                Text(text = prefix + message.content)
+            }
+        }
+
+        Row(modifier = Modifier.fillMaxWidth()) {
+            TextField(
+                value = prompt,
+                onValueChange = { prompt = it },
+                label = { Text("Сообщение") },
+                modifier = Modifier.weight(1f)
+            )
+            Button(onClick = {
+                onSend(prompt)
+                prompt = ""
+            }) { Text("Отправить") }
+        }
     }
 }
 
@@ -96,6 +121,15 @@ fun ChatScreen(
 @Composable
 fun ChatScreenPreview() {
     LLuMoTheme {
-        ChatScreen(status = "Модель загружена", result = "Пример ответа", onPickModel = {}, onGenerate = {})
+        ChatScreen(
+            status = "Модель загружена",
+            messages = listOf(
+                ChatMessage(Role.USER, "Привет!"),
+                ChatMessage(Role.ASSISTANT, "Привет, чем помочь?")
+            ),
+            onPickModel = {},
+            onNewChat = {},
+            onSend = {}
+        )
     }
 }
