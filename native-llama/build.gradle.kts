@@ -14,7 +14,8 @@ android {
         consumerProguardFiles("consumer-rules.pro")
         externalNativeBuild {
             cmake {
-                cppFlags("")
+                // llama-common passes C++ objects and exceptions across shared libraries.
+                arguments += "-DANDROID_STL=c++_shared"
             }
         }
     }
@@ -52,6 +53,7 @@ android {
 
 dependencies {
 
+    api("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.9.0")
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.appcompat)
     implementation(libs.material)

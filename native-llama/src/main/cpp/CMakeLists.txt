@@ -1,49 +1,39 @@
-# For more information about using CMake with Android Studio, read the
-# documentation: https://d.android.com/studio/projects/add-native-code.html.
-# For more examples on how to use CMake, see https://github.com/android/ndk-samples.
-
-# Sets the minimum CMake version required for this project.
 cmake_minimum_required(VERSION 3.22.1)
+project(native_llama LANGUAGES C CXX)
 
-# Declares the project name. The project name can be accessed via ${ PROJECT_NAME},
-# Since this is the top level CMakeLists.txt, the project name is also accessible
-# with ${CMAKE_PROJECT_NAME} (both CMake variables are in-sync within the top level
-# build script scope).
-project("native_llama")
-
-# Creates and names a library, sets it as either STATIC
-# or SHARED, and provides the relative paths to its source code.
-# You can define multiple libraries, and CMake builds them for you.
-# Gradle automatically packages shared libraries with your APK.
-#
-# In this top level CMakeLists.txt, ${CMAKE_PROJECT_NAME} is used to define
-# the target library name; in the sub-module's CMakeLists.txt, ${PROJECT_NAME}
-# is preferred for the same purpose.
-#
-# In order to load a library into your app from Java/Kotlin, you must call
-# System.loadLibrary() and pass the name of the library defined here;
-# for GameActivity/NativeActivity derived applications, the same library name must be
-# used in the AndroidManifest.xml file.
-add_library(${CMAKE_PROJECT_NAME} SHARED
-        # List C/C++ source files with relative paths to this CMakeLists.txt.
-        native_llama.cpp
-        llama_session.cpp)
-
-# Specifies libraries CMake should link to your target library. You
-# can link libraries from various origins, such as libraries defined in this
-# build script, prebuilt third-party libraries, or Android system libraries.
-target_link_libraries(${CMAKE_PROJECT_NAME}
-        # List libraries link to the target library
-        android
-        log)
-
+set(LLAMA_BUILD_COMMON ON CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_SERVER OFF CACHE BOOL "" FORCE)
+set(LLAMA_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
+set(LLAMA_BUILD_MTMD OFF CACHE BOOL "" FORCE)
+set(LLAMA_OPENSSL OFF CACHE BOOL "" FORCE)
+set(LLAMA_LLGUIDANCE OFF CACHE BOOL "" FORCE)
+
+set(GGML_CPU ON CACHE BOOL "" FORCE)
+foreach(backend IN ITEMS BACKEND_DL BLAS CUDA HIP MUSA METAL VULKAN WEBGPU ZDNN SYCL
+        OPENCL OPENVINO HEXAGON RPC VIRTGPU VIRTGPU_BACKEND CANN ZENDNN ET)
+    set(GGML_${backend} OFF CACHE BOOL "" FORCE)
+endforeach()
 
 add_subdirectory(llama.cpp)
 
-target_link_libraries(native_llama
-        llama
-        ${log-lib}
-)
+add_library(native_llama SHARED native_llama.cpp llama_session.cpp)
+target_compile_features(native_llama PRIVATE cxx_std_17)
+target_link_libraries(native_llama PRIVATE llama-common)
+
+if(ANDROID)
+    target_link_libraries(native_llama PRIVATE log)
+else()
+    find_package(JNI REQUIRED)
+    target_include_directories(native_llama PRIVATE ${JNI_INCLUDE_DIRS})
+endif()
+
+option(NATIVE_LLAMA_BUILD_TESTS "Build host-side tests for the native bridge" OFF)
+if(NATIVE_LLAMA_BUILD_TESTS)
+    enable_testing()
+    add_executable(context_window_test ../../test/cpp/context_window_test.cpp)
+    target_compile_features(context_window_test PRIVATE cxx_std_17)
+    target_include_directories(context_window_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+    add_test(NAME context_window_test COMMAND context_window_test)
+endif()
