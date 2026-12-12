@@ -2,6 +2,8 @@ plugins {
     alias(libs.plugins.android.library)
 }
 
+val llamaCppDir = providers.gradleProperty("llamaCppDir").orNull?.let { rootProject.file(it) }
+
 android {
     namespace = "com.example.native_llama"
     compileSdk = 36
@@ -15,6 +17,9 @@ android {
             cmake {
                 // llama-common passes C++ objects and exceptions across shared libraries.
                 arguments += "-DANDROID_STL=c++_shared"
+                llamaCppDir?.let {
+                    arguments += "-DLLAMA_CPP_DIR=${it.invariantSeparatorsPath}"
+                }
             }
         }
     }

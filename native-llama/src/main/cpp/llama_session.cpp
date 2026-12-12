@@ -17,7 +17,6 @@ namespace {
 
 using File = std::unique_ptr<FILE, decltype(&std::fclose)>;
 using Gguf = std::unique_ptr<gguf_context, decltype(&gguf_free)>;
-using Sampler = std::unique_ptr<llama_sampler, decltype(&llama_sampler_free)>;
 
 std::string metadata_string(const gguf_context * gguf, const char * key) {
     const auto index = gguf_find_key(gguf, key);
@@ -94,29 +93,49 @@ bool was_cancelled(void * data) {
     return static_cast<Cancellation *>(data)->load(std::memory_order_relaxed);
 }
 
-struct DecodeCancellation {
-    llama_context * context;
-    DecodeCancellation(llama_context * context, Cancellation & cancellation) : context(context) {
+class Decoder {
+public:
+    Decoder(llama_context * context, Cancellation & cancellation)
+        : context(context), cancellation(cancellation), batch(llama_batch_ext_init(context)) {
         llama_set_abort_callback(context, was_cancelled, &cancellation);
     }
-    ~DecodeCancellation() {
+
+    ~Decoder() {
         llama_synchronize(context);
         llama_set_abort_callback(context, nullptr, nullptr);
     }
+
+    bool decode(const llama_token * tokens, int32_t count, bool need_logits) {
+        if (cancellation.load(std::memory_order_relaxed)) return false;
+        llama_batch_ext_clear(batch.get());
+        for (int32_t i = 0; i < count; ++i) {
+            const auto idx = llama_batch_ext_add_token(batch.get(), 0, tokens[i]);
+            const llama_pos pos = next_position + i;
+            if (idx < 0 || !llama_batch_ext_set_pos(batch.get(), idx, &pos)) {
+                throw Error(ErrorCode::decode_failed, "Could not add a token to the batch");
+            }
+        }
+        if (need_logits && !llama_batch_ext_set_output_logits(batch.get(), count - 1, true)) {
+            throw Error(ErrorCode::decode_failed, "Could not request logits for the last token");
+        }
+        const auto result = llama_process(context, LLAMA_PROCESS_TYPE_DECODE, batch.get());
+        if (result == 2 || cancellation.load(std::memory_order_relaxed)) return false;
+        if (result != 0) {
+            throw Error(ErrorCode::decode_failed, "llama.cpp could not evaluate the token batch");
+        }
+        next_position += count;
+        return true;
+    }
+
+private:
+    llama_context * context;
+    Cancellation & cancellation;
+    llama_batch_ext_ptr batch;
+    llama_pos next_position = 0;
 };
 
-bool decode(llama_context * context, llama_batch batch, Cancellation & cancellation) {
-    if (cancellation.load(std::memory_order_relaxed)) return false;
-    const auto result = llama_decode(context, batch);
-    if (result == 2 || cancellation.load(std::memory_order_relaxed)) return false;
-    if (result != 0) {
-        throw Error(ErrorCode::decode_failed, "llama.cpp could not evaluate the token batch");
-    }
-    return true;
-}
-
-Sampler make_sampler(const llama_vocab * vocab, const GenerationOptions & options, int context) {
-    Sampler chain(llama_sampler_chain_init(llama_sampler_chain_default_params()), llama_sampler_free);
+llama_sampler_ptr make_sampler(const llama_vocab * vocab, const GenerationOptions & options, int context) {
+    llama_sampler_ptr chain(llama_sampler_chain_init(llama_sampler_chain_default_params()));
     const auto repeat_window = options.repeat_last_n < 0 ? context : std::min(options.repeat_last_n, context);
     if (repeat_window > 0) {
         llama_sampler_chain_add(chain.get(), llama_sampler_init_penalties(
@@ -141,6 +160,19 @@ void append_message(common_chat_templates_inputs & input, const char * role, con
     auto & message = input.messages.emplace_back();
     message.role = role;
     message.content = text;
+}
+
+std::vector<llama_token> tokenize_prompt(const llama_vocab * vocab, const common_chat_prompt & prompt) {
+    // The template renderer strips automatic BOS/EOS. Restore them once for the whole prompt.
+    std::vector<llama_token> tokens;
+    if (llama_vocab_get_add_bos(vocab)) tokens.push_back(llama_vocab_bos(vocab));
+    for (const auto & part : prompt.parts) {
+        if (part.text.empty()) continue;
+        const auto piece = common_tokenize(vocab, part.text, false, !part.is_input);
+        tokens.insert(tokens.end(), piece.begin(), piece.end());
+    }
+    if (llama_vocab_get_add_eos(vocab)) tokens.push_back(llama_vocab_eos(vocab));
+    return tokens;
 }
 
 } // namespace
@@ -290,7 +322,7 @@ FinishReason LlamaSession::generate(const ChatRequest & request, Cancellation & 
         append_message(input, "user", request.prompt);
         try {
             const auto rendered = common_chat_templates_apply(chat_templates.get(), input);
-            return common_tokenize(vocab, rendered.prompt, true, true);
+            return tokenize_prompt(vocab, rendered.prompt);
         } catch (const std::bad_alloc &) {
             throw;
         } catch (const std::exception &) {
@@ -302,11 +334,11 @@ FinishReason LlamaSession::generate(const ChatRequest & request, Cancellation & 
         throw Error(ErrorCode::prompt_too_long, "The system prompt and question leave no room for an answer");
     }
     llama_memory_clear(llama_get_memory(ctx), true);
-    const DecodeCancellation abort(ctx, cancellation);
+    Decoder decoder(ctx, cancellation);
     const auto batch_size = llama_n_batch(ctx);
     for (std::size_t offset = 0; offset < tokens.size(); offset += batch_size) {
         const auto count = static_cast<int>(std::min<std::size_t>(batch_size, tokens.size() - offset));
-        if (!decode(ctx, llama_batch_get_one(tokens.data() + offset, count), cancellation)) {
+        if (!decoder.decode(tokens.data() + offset, count, offset + count == tokens.size())) {
             return FinishReason::cancelled;
         }
     }
@@ -330,7 +362,7 @@ FinishReason LlamaSession::generate(const ChatRequest & request, Cancellation & 
         if (!on_token(common_token_to_piece(vocab, token, false))) {
             return cancellation.load(std::memory_order_relaxed) ? FinishReason::cancelled : FinishReason::stop_sequence;
         }
-        if (i + 1 < budget && !decode(ctx, llama_batch_get_one(&token, 1), cancellation)) {
+        if (i + 1 < budget && !decoder.decode(&token, 1, true)) {
             return FinishReason::cancelled;
         }
     }

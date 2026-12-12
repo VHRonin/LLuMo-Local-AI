@@ -1,22 +1,34 @@
 cmake_minimum_required(VERSION 3.22.1)
 project(native_llama LANGUAGES C CXX)
 
+set(LLAMA_BUILD_IS_DEV OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_COMMON ON CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_TESTS OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_SERVER OFF CACHE BOOL "" FORCE)
+set(LLAMA_BUILD_APP OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_TOOLS OFF CACHE BOOL "" FORCE)
 set(LLAMA_BUILD_MTMD OFF CACHE BOOL "" FORCE)
 set(LLAMA_OPENSSL OFF CACHE BOOL "" FORCE)
+set(LLAMA_SUBPROCESS OFF CACHE BOOL "" FORCE)
 set(LLAMA_LLGUIDANCE OFF CACHE BOOL "" FORCE)
 
 set(GGML_CPU ON CACHE BOOL "" FORCE)
-foreach(backend IN ITEMS BACKEND_DL BLAS CUDA HIP MUSA METAL VULKAN WEBGPU ZDNN SYCL
+foreach(backend IN ITEMS BACKEND_DL BLAS CUDA HIP HRX MUSA METAL VULKAN WEBGPU ZDNN SYCL
         OPENCL OPENVINO HEXAGON RPC VIRTGPU VIRTGPU_BACKEND CANN ZENDNN ET)
     set(GGML_${backend} OFF CACHE BOOL "" FORCE)
 endforeach()
 
-add_subdirectory(llama.cpp)
+set(LLAMA_CPP_DIR "${CMAKE_CURRENT_SOURCE_DIR}/llama.cpp" CACHE PATH "llama.cpp source directory")
+if(NOT EXISTS "${LLAMA_CPP_DIR}/.git")
+    # An unpacked archive must not inherit the Android project's Git revision.
+    set(GIT_EXE OFF)
+    if(NOT DEFINED LLAMA_BUILD_COMMIT)
+        set(LLAMA_BUILD_COMMIT "unknown")
+        set(LLAMA_BUILD_NUMBER 0)
+    endif()
+endif()
+add_subdirectory("${LLAMA_CPP_DIR}" llama.cpp)
 
 add_library(native_llama SHARED native_llama.cpp llama_session.cpp)
 target_compile_features(native_llama PRIVATE cxx_std_17)
