@@ -1,0 +1,160 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>NativeLib · LLuMo</title>
+  <style>
+    :root {
+      color-scheme: light dark;
+      --paper: #fcfdff;
+      --ink: #172335;
+      --muted: #40526d;
+      --accent: #2852bd;
+      --line: #d6dfec;
+      --code: #eff3fb;
+      font: 16px/1.6 system-ui, "Segoe UI", sans-serif;
+    }
+
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --paper: #111a2b;
+        --ink: #f1f5ff;
+        --muted: #c0cce1;
+        --accent: #c0d1ff;
+        --line: #35435d;
+        --code: #1b2840;
+      }
+    }
+
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--paper); color: var(--ink); }
+    main { width: min(100% - 2rem, 45rem); margin: 0 auto; padding: clamp(1.25rem, 5vw, 2.75rem) 0 3rem; }
+    h1, h2, h3 { line-height: 1.2; }
+    h1 { margin: 0 0 .45rem; font-size: clamp(2.2rem, 6vw, 3rem); letter-spacing: -.04em; }
+    h2 { margin: 0 0 .65rem; font-size: 1.4rem; }
+    h3 { margin: 0 0 .45rem; font-size: 1.05rem; }
+    h3 code { font-size: 1em; }
+    p { margin: 0 0 .65rem; max-width: 67ch; }
+    header p { color: var(--muted); }
+    nav { display: flex; flex-wrap: wrap; gap: .3rem 1.25rem; margin-top: .9rem; }
+    a { color: var(--accent); text-underline-offset: .18em; }
+    :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+    section { margin-top: 1.8rem; scroll-margin-top: 1rem; }
+    article { border-top: 1px solid var(--line); padding: .95rem 0 1.05rem; }
+    code { font: .9em/1.55 ui-monospace, "Cascadia Mono", Consolas, monospace; }
+    p code { background: var(--code); border-radius: 4px; padding: .1em .3em; overflow-wrap: anywhere; }
+    pre { margin: .55rem 0 0; padding: .65rem .85rem; border-radius: 8px; background: var(--code); white-space: pre-wrap; overflow-wrap: anywhere; }
+    pre code { display: block; }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1>NativeLib</h1>
+      <p>Мост между Kotlin и llama.cpp. Запускает локальные модели GGUF на CPU.</p>
+      <pre><code data-kotlin="setup">import com.example.native_llama.*
+import kotlinx.coroutines.flow.first
+
+val bridge = NativeLib()
+val path = "/models/chat.gguf"
+val model = ModelSpec(id = "chat", path = path)</code></pre>
+      <nav aria-label="Разделы руководства">
+        <a href="#main-api">Основные функции</a>
+        <a href="#legacy-api">Прежний API</a>
+      </nav>
+    </header>
+
+    <section id="main-api">
+      <h2>Основные функции</h2>
+      <p>Примеры вызовов ниже можно выполнить из корутины.</p>
+
+      <article>
+        <h3><code>inspectModel(path)</code></h3>
+        <p>Проверяет файл GGUF перед импортом. Читает заголовок и метаданные без загрузки весов. Возвращает имя модели, архитектуру, размер файла и квантование, если оно указано в файле.</p>
+        <pre><code data-kotlin="main">val info = bridge.inspectModel(path)
+println(info.name)</code></pre>
+      </article>
+
+      <article>
+        <h3><code>loadModel(spec)</code></h3>
+        <p>Загружает веса и возвращает параметры созданного контекста. Повторный вызов с тем же <code>ModelSpec</code> использует ту же модель. За загрузкой можно следить через <code>bridge.models</code>.</p>
+        <pre><code data-kotlin="main">val loaded = bridge.loadModel(model)
+println(loaded.nCtx)</code></pre>
+      </article>
+
+      <article>
+        <h3><code>generate(spec, request)</code></h3>
+        <p>Запускает ответ и при необходимости загружает модель. Вопрос, история и системное сообщение подставляются в шаблон чата модели. Если история не помещается в окно контекста, мост пропускает самые старые пары сообщений.</p>
+        <p><code>run.state</code> выдаёт накопленный текст. В <code>Finished</code> также доступны причина завершения, метрики и ошибка, если она возникла.</p>
+        <pre><code data-kotlin="main">val run = bridge.generate(model, GenerationRequest("Что такое GGUF?"))
+run.state.first { state -&gt;
+    println(state.text)
+    state is GenerationState.Finished
+}</code></pre>
+      </article>
+
+      <article>
+        <h3><code>run.stop()</code></h3>
+        <p>Отменяет один запрос, например при нажатии «Стоп». Если ответ уже начался, итоговое состояние содержит текст, который модель успела выдать.</p>
+        <pre><code data-kotlin="main">run.stop()</code></pre>
+      </article>
+
+      <article>
+        <h3><code>unloadModel(id)</code></h3>
+        <p>Выгружает одну модель. Мост отменяет её запросы, освобождает веса и контекст и только после этого возвращает управление.</p>
+        <pre><code data-kotlin="main">bridge.unloadModel(model.id)</code></pre>
+      </article>
+
+      <article>
+        <h3><code>close()</code> и <code>awaitClosed()</code></h3>
+        <p><code>close()</code> отменяет запросы и запускает освобождение всех моделей в фоне. <code>awaitClosed()</code> ждёт, пока освобождение закончится.</p>
+        <pre><code data-kotlin="main">bridge.close()
+bridge.awaitClosed()</code></pre>
+      </article>
+    </section>
+
+    <section id="legacy-api">
+      <h2>Прежний API</h2>
+      <p>Эти вызовы используют числовой дескриптор модели и хранят историю чата внутри моста. Вызовы загрузки, настройки чата и генерации могут блокировать поток.</p>
+
+      <article>
+        <h3><code>loadModel(path)</code></h3>
+        <p>Загружает веса и возвращает дескриптор для следующих вызовов. При ошибке возвращает <code>0</code>.</p>
+        <pre><code data-kotlin="legacy">val handle = bridge.loadModel(path)
+check(handle != 0L)</code></pre>
+      </article>
+
+      <article>
+        <h3><code>startChat(handle, systemPrompt, nCtx)</code></h3>
+        <p>Создаёт контекст с заданными настройками, сохраняет системный промпт и очищает предыдущую историю. Возвращает <code>true</code> при успехе и <code>false</code> при ошибке.</p>
+        <pre><code data-kotlin="legacy">check(bridge.startChat(handle, "Отвечай кратко.", 2048))</code></pre>
+      </article>
+
+      <article>
+        <h3><code>generateStreaming(handle, message, nPredict, callback)</code></h3>
+        <p>Отвечает с учётом истории, привязанной к дескриптору. <code>nPredict</code> ограничивает длину ответа в токенах. <code>onToken</code> получает очередной фрагмент на вызывающем потоке.</p>
+        <pre><code data-kotlin="legacy">val callback = object : TokenCallback {
+    override fun onToken(token: String) {
+        print(token)
+    }
+}
+bridge.generateStreaming(handle, "Что такое GGUF?", 32, callback)</code></pre>
+      </article>
+
+      <article>
+        <h3><code>resetChat(handle)</code></h3>
+        <p>Отменяет текущий ответ и очищает историю чата. Следующий разговор начинается с системного промпта, заданного в <code>startChat</code>.</p>
+        <pre><code data-kotlin="legacy">bridge.resetChat(handle)</code></pre>
+      </article>
+
+      <article>
+        <h3><code>freeModel(handle)</code></h3>
+        <p>Сразу закрывает дескриптор и отменяет его запросы. Модель освобождается в фоновой очереди.</p>
+        <pre><code data-kotlin="legacy">bridge.freeModel(handle)</code></pre>
+      </article>
+    </section>
+  </main>
+</body>
+</html>
