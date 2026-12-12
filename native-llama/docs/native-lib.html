@@ -35,7 +35,7 @@
     h1 { margin: 0 0 .45rem; font-size: clamp(2.2rem, 6vw, 3rem); letter-spacing: -.04em; }
     h2 { margin: 0 0 .65rem; font-size: 1.4rem; }
     h3 { margin: 0 0 .45rem; font-size: 1.05rem; }
-    h3 code { font-size: 1em; }
+    h3 code { font-size: 1em; overflow-wrap: anywhere; }
     p { margin: 0 0 .65rem; max-width: 67ch; }
     header p { color: var(--muted); }
     nav { display: flex; flex-wrap: wrap; gap: .3rem 1.25rem; margin-top: .9rem; }
@@ -44,117 +44,245 @@
     section { margin-top: 1.8rem; scroll-margin-top: 1rem; }
     article { border-top: 1px solid var(--line); padding: .95rem 0 1.05rem; }
     code { font: .9em/1.55 ui-monospace, "Cascadia Mono", Consolas, monospace; }
-    p code { background: var(--code); border-radius: 4px; padding: .1em .3em; overflow-wrap: anywhere; }
+    p code, li code { background: var(--code); border-radius: 4px; padding: .1em .3em; overflow-wrap: anywhere; }
     pre { margin: .55rem 0 0; padding: .65rem .85rem; border-radius: 8px; background: var(--code); white-space: pre-wrap; overflow-wrap: anywhere; }
     pre code { display: block; }
+    ul { padding-left: 1.3rem; margin: .55rem 0 .85rem; }
+    li + li { margin-top: .45rem; }
+    footer { border-top: 1px solid var(--line); padding-top: 1rem; }
   </style>
 </head>
 <body>
   <main>
     <header>
       <h1>NativeLib</h1>
-      <p>Мост между Kotlin и llama.cpp. Запускает локальные модели GGUF на CPU.</p>
+      <p>Мост между Kotlin и llama.cpp v1.1.1 запускает локальные текстовые модели GGUF на CPU. Для начала нужен доступный приложению файл модели с шаблоном чата. Если Android вернул URI со схемой <code>content://</code>, сначала скопируйте файл в каталог приложения.</p>
       <pre><code data-kotlin="setup">import com.example.native_llama.*
 import kotlinx.coroutines.flow.first
 
 val bridge = NativeLib()
-val path = "/models/chat.gguf"
+val path = "/data/user/0/com.example.llumo/files/chat.gguf"
 val model = ModelSpec(id = "chat", path = path)</code></pre>
+      <p>Замените <code>path</code> на путь к вашему файлу. В Android его можно получить через <code>context.filesDir.resolve("chat.gguf").absolutePath</code>.</p>
       <nav aria-label="Разделы руководства">
         <a href="#main-api">Основные функции</a>
+        <a href="#options">Параметры и результаты</a>
         <a href="#legacy-api">Прежний API</a>
+        <a href="#migration">Переход на v1.1.1</a>
+        <a href="#build">Сборка и тесты</a>
       </nav>
     </header>
 
     <section id="main-api">
       <h2>Основные функции</h2>
-      <p>Примеры вызовов ниже можно выполнить из корутины.</p>
+      <p>Один экземпляр <code>NativeLib</code> выполняет нативные операции последовательно в фоновом потоке. Примеры ниже рассчитаны на вызов из корутины. Для нового запроса достаточно <code>generate</code>. Проверка файла и предварительная загрузка необязательны.</p>
 
       <article>
         <h3><code>inspectModel(path)</code></h3>
-        <p>Проверяет файл GGUF перед импортом. Читает заголовок и метаданные без загрузки весов. Возвращает имя модели, архитектуру, размер файла и квантование, если оно указано в файле.</p>
+        <p>Читает метаданные GGUF без загрузки весов. Возвращает <code>GgufInfo</code> с именем, архитектурой, размером в байтах и квантованием, если оно указано. Если имя отсутствует, мост берёт его из имени файла. Успешная проверка заголовка ещё не гарантирует, что модель загрузится.</p>
         <pre><code data-kotlin="main">val info = bridge.inspectModel(path)
-println(info.name)</code></pre>
+println(info.name)
+println(info.quantization)</code></pre>
       </article>
 
       <article>
-        <h3><code>loadModel(spec)</code></h3>
-        <p>Загружает веса и возвращает параметры созданного контекста. Повторный вызов с тем же <code>ModelSpec</code> использует ту же модель. За загрузкой можно следить через <code>bridge.models</code>.</p>
+        <h3><code>loadModel(spec)</code> и <code>models</code></h3>
+        <p>Загружает веса и создаёт контекст. <code>LoadedModel</code> содержит фактические параметры контекста. Повторные запросы с тем же <code>ModelSpec</code> используют общую загрузку. Перед сменой пути или настроек для уже загруженного <code>id</code> вызовите <code>unloadModel(id)</code>.</p>
+        <p>В <code>bridge.models</code> доступен <code>StateFlow</code> со статусом каждого идентификатора. Возможны <code>Loading(progress)</code> с прогрессом от 0 до 1, <code>Ready(model)</code>, <code>Unloading</code> и <code>Failed(error)</code>. После выгрузки запись исчезает.</p>
         <pre><code data-kotlin="main">val loaded = bridge.loadModel(model)
-println(loaded.nCtx)</code></pre>
+println(loaded.nCtx)
+println(bridge.models.value[model.id])</code></pre>
       </article>
 
       <article>
         <h3><code>generate(spec, request)</code></h3>
-        <p>Запускает ответ и при необходимости загружает модель. Вопрос, история и системное сообщение подставляются в шаблон чата модели. Если история не помещается в окно контекста, мост пропускает самые старые пары сообщений.</p>
-        <p><code>run.state</code> выдаёт накопленный текст. В <code>Finished</code> также доступны причина завершения, метрики и ошибка, если она возникла.</p>
-        <pre><code data-kotlin="main">val run = bridge.generate(model, GenerationRequest("Что такое GGUF?"))
-run.state.first { state -&gt;
-    println(state.text)
+        <p>Возвращает <code>GenerationRun</code> сразу и при необходимости загружает модель. Историю передавайте заново с каждым запросом, от старых пар к новым. Мост делает снимок параметров, подставляет сообщения в шаблон модели и при нехватке места пропускает старые пары целиком. Системное сообщение и текущий вопрос сохраняются.</p>
+        <p><code>run.state</code> хранит весь накопленный текст. При обновлении интерфейса заменяйте предыдущий текст целиком. Подписчик может пропускать промежуточные состояния. Конечный результат всегда берите из <code>Finished</code>.</p>
+        <pre><code data-kotlin="main">val request = GenerationRequest(
+    prompt = "А что в нём хранится?",
+    history = listOf(ChatTurn("Как называется формат?", "GGUF.")),
+    systemPrompt = "Отвечай кратко.",
+    options = GenerationOptions(nPredict = 128, temperature = 0f),
+)
+val run = bridge.generate(model, request)
+val result = run.state.first { state -&gt;
+    if (state is GenerationState.Streaming) println(state.text)
     state is GenerationState.Finished
-}</code></pre>
+} as GenerationState.Finished
+println(result.text)
+println(result.reason)
+println(result.metrics)
+result.error?.let { println(it.code) }</code></pre>
       </article>
 
       <article>
         <h3><code>run.stop()</code></h3>
-        <p>Отменяет один запрос, например при нажатии «Стоп». Если ответ уже начался, итоговое состояние содержит текст, который модель успела выдать.</p>
-        <pre><code data-kotlin="main">run.stop()</code></pre>
+        <p>Отменяет один запрос. Отписка от <code>state</code> сама по себе генерацию не останавливает. При отмене мост сохраняет уже полученный текст. Для проверки запустите отдельный запрос и остановите его, пока он выполняется.</p>
+        <pre><code data-kotlin="main">val anotherRun = bridge.generate(model, GenerationRequest("Продолжи рассказ."))
+anotherRun.stop()
+val finalState = anotherRun.state.first { it is GenerationState.Finished }
+println(finalState.text)</code></pre>
       </article>
 
       <article>
         <h3><code>unloadModel(id)</code></h3>
-        <p>Выгружает одну модель. Мост отменяет её запросы, освобождает веса и контекст и только после этого возвращает управление.</p>
+        <p>Отменяет запросы этой модели и ждёт освобождения контекста и весов. Другие модели остаются доступны. После выгрузки можно использовать тот же <code>id</code> с другими настройками.</p>
         <pre><code data-kotlin="main">bridge.unloadModel(model.id)</code></pre>
       </article>
 
       <article>
         <h3><code>close()</code> и <code>awaitClosed()</code></h3>
-        <p><code>close()</code> отменяет запросы и запускает освобождение всех моделей в фоне. <code>awaitClosed()</code> ждёт, пока освобождение закончится.</p>
+        <p><code>close()</code> отменяет запросы и ставит освобождение всех моделей в очередь. <code>awaitClosed()</code> ждёт завершения этой работы. Закрывайте мост, когда его владелец закончил работу. Для следующего сеанса создайте новый экземпляр.</p>
         <pre><code data-kotlin="main">bridge.close()
 bridge.awaitClosed()</code></pre>
       </article>
     </section>
 
+    <section id="options">
+      <h2>Параметры и результаты</h2>
+
+      <article>
+        <h3><code>ModelLoadOptions</code></h3>
+        <p><code>nCtx</code> по умолчанию равен 4096. Значение 0 выбирает размер окна из модели и может потребовать много памяти. При <code>nThreads = -1</code> мост выбирает от одного до четырёх доступных потоков CPU. Можно явно указать положительное число потоков.</p>
+        <p><code>nBatch</code> ограничивает число токенов в одном пакете, по умолчанию 512. <code>nUbatch</code> ограничивает размер микропакета, по умолчанию 256. Допустимы значения от 1 до <code>nBatch</code> включительно.</p>
+        <pre><code data-kotlin="options">val small = ModelSpec(
+    id = "small",
+    path = path,
+    options = ModelLoadOptions(nCtx = 2048, nThreads = 2, nBatch = 128, nUbatch = 64),
+)</code></pre>
+      </article>
+
+      <article>
+        <h3><code>GenerationOptions</code></h3>
+        <p><code>nPredict</code> ограничивает длину ответа в токенах. По умолчанию лимит равен 512. Значение −1 разрешает занять остаток контекста. Когда встречается строка из списка <code>stop</code>, мост завершает ответ перед ней, даже если она пришла в нескольких фрагментах. Пустые строки игнорируются.</p>
+        <p><code>temperature = 0f</code> выбирает самый вероятный токен. Для случайной выборки доступны <code>topK</code>, <code>topP</code>, <code>minP</code>, <code>typicalP</code> и <code>seed</code>. При <code>seed = -1</code> начальное значение генератора выбирается случайно. <code>repeatPenalty</code>, <code>frequencyPenalty</code> и <code>presencePenalty</code> управляют штрафами за повторы. <code>repeatLastN</code> задаёт размер окна в токенах. Значение 0 отключает штрафы, а −1 охватывает весь контекст.</p>
+        <pre><code data-kotlin="options">val sampling = GenerationOptions(
+    nPredict = 256,
+    temperature = 0.8f, topK = 40, topP = 0.95f, minP = 0.05f, typicalP = 1f,
+    seed = 42, repeatPenalty = 1.1f, repeatLastN = 64,
+    frequencyPenalty = 0f, presencePenalty = 0f,
+    stop = listOf("&lt;END&gt;"),
+)</code></pre>
+      </article>
+
+      <article>
+        <h3><code>GenerationState</code> и ошибки</h3>
+        <p>До завершения возможны <code>LoadingModel</code>, <code>Queued</code>, <code>ProcessingPrompt</code> и <code>Streaming</code>. Причина в <code>Finished.reason</code> показывает, почему завершился запрос.</p>
+        <ul>
+          <li><code>END_OF_GENERATION</code> означает, что модель выдала токен завершения.</li>
+          <li><code>STOP_SEQUENCE</code> означает совпадение со строкой остановки.</li>
+          <li><code>TOKEN_LIMIT</code> и <code>CONTEXT_LIMIT</code> означают исчерпание лимита ответа и окна контекста соответственно.</li>
+          <li><code>CANCELLED</code> означает отмену запроса.</li>
+          <li><code>FAILED</code> сопровождается исключением в <code>Finished.error</code>.</li>
+        </ul>
+        <p><code>inspectModel</code> и <code>loadModel(spec)</code> сообщают об ошибках через <code>NativeLlamaException</code>. В <code>generate</code> проверяйте <code>Finished.error</code>. Поле <code>code</code> различает, например, <code>INVALID_GGUF</code>, <code>UNSUPPORTED_MODEL</code>, <code>PROMPT_TOO_LONG</code> и <code>DECODE_FAILED</code>. При <code>INVALID_CONFIGURATION</code> поле <code>field</code> указывает проблемный параметр, если он известен.</p>
+        <p><code>GenerationMetrics</code> содержит число токенов промпта и ответа, количество пропущенных пар <code>droppedTurns</code>, время до первого видимого фрагмента в миллисекундах и скорость в токенах в секунду. Время загрузки модели в <code>timeToFirstTokenMs</code> не входит.</p>
+      </article>
+    </section>
+
     <section id="legacy-api">
       <h2>Прежний API</h2>
-      <p>Эти вызовы используют числовой дескриптор модели и хранят историю чата внутри моста. Вызовы загрузки, настройки чата и генерации могут блокировать поток.</p>
+      <p>Пять методов с дескриптором <code>Long</code> поддерживают существующий код приложения. Этот вариант хранит историю в мосте. Вызывайте его в фоновом потоке. Примеры этого раздела используют отдельный экземпляр.</p>
 
       <article>
         <h3><code>loadModel(path)</code></h3>
-        <p>Загружает веса и возвращает дескриптор для следующих вызовов. При ошибке возвращает <code>0</code>.</p>
-        <pre><code data-kotlin="legacy">val handle = bridge.loadModel(path)
+        <p>Загружает веса и возвращает дескриптор. При ошибке возвращает <code>0L</code>. Дескриптор принадлежит создавшему его экземпляру <code>NativeLib</code>.</p>
+        <pre><code data-kotlin="legacy">val legacy = NativeLib()
+val handle = legacy.loadModel(path)
 check(handle != 0L)</code></pre>
       </article>
 
       <article>
         <h3><code>startChat(handle, systemPrompt, nCtx)</code></h3>
-        <p>Создаёт контекст с заданными настройками, сохраняет системный промпт и очищает предыдущую историю. Возвращает <code>true</code> при успехе и <code>false</code> при ошибке.</p>
-        <pre><code data-kotlin="legacy">check(bridge.startChat(handle, "Отвечай кратко.", 2048))</code></pre>
+        <p>Создаёт контекст, запоминает системное сообщение и очищает предыдущую историю. Возвращает <code>true</code> при успехе и <code>false</code> при ошибке.</p>
+        <pre><code data-kotlin="legacy">check(legacy.startChat(handle, "Отвечай кратко.", 2048))</code></pre>
       </article>
 
       <article>
         <h3><code>generateStreaming(handle, message, nPredict, callback)</code></h3>
-        <p>Отвечает с учётом истории, привязанной к дескриптору. <code>nPredict</code> ограничивает длину ответа в токенах. <code>onToken</code> получает очередной фрагмент на вызывающем потоке.</p>
+        <p>Генерирует ответ с учётом истории. Вызов блокирует поток до завершения. <code>onToken</code> получает на этом же потоке очередной фрагмент текста, который может содержать несколько токенов. Здесь <code>nPredict</code> должен быть положительным. При пустом сообщении или недействительном дескрипторе метод завершается без вызова <code>onToken</code>.</p>
         <pre><code data-kotlin="legacy">val callback = object : TokenCallback {
     override fun onToken(token: String) {
         print(token)
     }
 }
-bridge.generateStreaming(handle, "Что такое GGUF?", 32, callback)</code></pre>
+legacy.generateStreaming(handle, "Что такое GGUF?", 32, callback)</code></pre>
       </article>
 
       <article>
         <h3><code>resetChat(handle)</code></h3>
-        <p>Отменяет текущий ответ и очищает историю чата. Следующий разговор начинается с системного промпта, заданного в <code>startChat</code>.</p>
-        <pre><code data-kotlin="legacy">bridge.resetChat(handle)</code></pre>
+        <p>Останавливает текущую генерацию и очищает историю. Системное сообщение из <code>startChat</code> сохраняется.</p>
+        <pre><code data-kotlin="legacy">legacy.resetChat(handle)</code></pre>
       </article>
 
       <article>
         <h3><code>freeModel(handle)</code></h3>
-        <p>Сразу закрывает дескриптор и отменяет его запросы. Модель освобождается в фоновой очереди.</p>
-        <pre><code data-kotlin="legacy">bridge.freeModel(handle)</code></pre>
+        <p>Сразу делает дескриптор недействительным и отменяет его запросы. Веса освобождаются в фоновой очереди. Повторный вызов для того же дескриптора безопасен. В приложении помещайте освобождение в <code>finally</code>.</p>
+        <pre><code data-kotlin="legacy">legacy.freeModel(handle)
+legacy.close()</code></pre>
       </article>
     </section>
+
+    <section id="migration">
+      <h2>Переход на v1.1.1</h2>
+
+      <article>
+        <h3>Какие версии сравниваем</h3>
+        <p><a href="https://github.com/ggml-org/llama.cpp/releases/tag/b10415">Сборка b10415</a> от 13 августа 2026 года соответствует <code>1d2869c6e54d5003f3927a79efbca0fefa034a6d</code>. Заметка к этой сборке описывает автоматическое определение типа черновой модели MTP. Мост использует одну текстовую модель.</p>
+        <p><a href="https://github.com/ggml-org/llama.cpp/releases/tag/v1.1.1">Релиз v1.1.1</a> и <a href="https://github.com/ggml-org/llama.cpp/releases/tag/b12977">сборка b12977</a> от 4 декабря 2026 года соответствуют <code>1579b02545274244eb159d204218d8dfab37baf0</code>. В релиз вошли ggml 1.2.0, новые архитектуры моделей, исправления KV-кэша и изменения обработки шаблонов чата. Операции группировки эмбеддингов и области внимания для моделей принятия решений этому текстовому API не нужны.</p>
+      </article>
+
+      <article>
+        <h3>Что изменилось в мосте</h3>
+        <ul>
+          <li>В <a href="https://github.com/ggml-org/llama.cpp/releases/tag/v1.0.0">v1.0.0</a> удалили устаревшие функции C API. Загрузка через <code>llama_model_load_from_file</code> и создание контекста через <code>llama_init_from_model</code> сохранились. Теперь модель, контекст, сэмплер и пакет токенов освобождают стандартные C++-обёртки llama.cpp.</li>
+          <li>С <a href="https://github.com/ggml-org/llama.cpp/releases/tag/v1.1.0">v1.1.0</a> прежний API пакетов помечен как устаревший. В <code>llama_session.cpp</code> вызовы <code>llama_batch_get_one</code> и <code>llama_decode</code> заменены на <a href="https://github.com/ggml-org/llama.cpp/blob/1579b02545274244eb159d204218d8dfab37baf0/include/llama.h#L1020-L1113">llama_batch_ext и llama_process</a>. Позиции идут непрерывно от начала промпта до конца ответа. Мост запрашивает логиты только для предсказания следующего токена.</li>
+          <li>В b10415 поле <code>common_chat_params.prompt</code> было строкой. Результат <a href="https://github.com/ggml-org/llama.cpp/blob/1579b02545274244eb159d204218d8dfab37baf0/common/chat.h#L305-L329">шаблона чата</a> теперь представлен структурой <code>common_chat_prompt</code>. Мост распознаёт служебные токены в разметке шаблона, а фрагменты с <code>is_input</code> обрабатывает как текст. Автоматические BOS и EOS добавляются один раз для всего промпта.</li>
+          <li>Публичные вызовы Kotlin сохранены. <code>NativeLib</code> управляет очередью и жизненным циклом моделей, <code>NativeBindings</code> связывает Kotlin с <code>native_llama.cpp</code>, а <code>LlamaSession</code> отвечает за вычисления.</li>
+          <li>Между <a href="https://github.com/ggml-org/llama.cpp/compare/1d2869c6e54d5003f3927a79efbca0fefa034a6d...1579b02545274244eb159d204218d8dfab37baf0">этими ревизиями</a> версия формата сессии выросла с 9 до 11, отдельной последовательности — с 2 до 4. Мост хранит историю в виде текста, поэтому переносить двоичные файлы сессий не требуется.</li>
+        </ul>
+      </article>
+    </section>
+
+    <section id="build">
+      <h2>Сборка и тесты</h2>
+      <p>Модулю нужны Android SDK 36, NDK и CMake 3.22.1. Для сборки приложения <code>app</code> дополнительно нужна платформа Android SDK 37.1. Минимальный уровень Android API равен 28. Нативная часть собирает CPU-бэкенд, <code>llama</code> и <code>llama-common</code> с общей библиотекой <code>libc++_shared.so</code>. Поддерживаются одиночные файлы GGUF с текстовой моделью без энкодера. Для Qwen3 без шаблона доступен резервный ChatML.</p>
+
+      <article>
+        <h3>Сборка из подмодуля</h3>
+        <p>После клонирования или смены ветки синхронизируйте подмодуль из корня проекта. В этой версии SHA в индексе Git и рабочей папке подмодуля должен совпадать с <code>1579b02545274244eb159d204218d8dfab37baf0</code>. После синхронизации можно запускать сборку в Android Studio или через Gradle без <code>-PllamaCppDir</code>.</p>
+        <pre><code class="language-powershell">$src = "native-llama/src/main/cpp/llama.cpp"
+git submodule update --init --checkout -- $src
+if ($LASTEXITCODE) { throw "Не удалось обновить подмодуль" }
+git ls-files --stage -- $src
+git -C $src rev-parse HEAD
+.\gradlew.bat :native-llama:testDebugUnitTest :app:assembleDebug</code></pre>
+      </article>
+
+      <article>
+        <h3>Сборка без переключения подмодуля</h3>
+        <p>Если рабочая папка осталась на старой версии, передайте <code>-PllamaCppDir</code> с путём к корню целевых исходников. При наличии коммита в локальной базе Git пример ниже извлекает его в отдельный каталог для сборки и оставляет подмодуль без изменений.</p>
+        <pre><code class="language-powershell">$src = "native-llama/src/main/cpp/llama.cpp"
+$rev = "1579b02545274244eb159d204218d8dfab37baf0"
+$dir = Join-Path $PWD "build/llama-1579b02"
+New-Item -ItemType Directory -Force -Path $dir | Out-Null
+git -C $src archive -o "$dir.tar" $rev
+if ($LASTEXITCODE) { throw "Коммит недоступен" }
+tar -xf "$dir.tar" -C $dir
+if ($LASTEXITCODE) { throw "Ошибка распаковки" }
+.\gradlew.bat "-PllamaCppDir=$dir" :app:assembleDebug</code></pre>
+        <p>Обычная сборка использует <code>src/main/cpp/llama.cpp</code>. Указывайте <code>-PllamaCppDir</code> при каждом запуске Gradle с отдельной копией. После очистки корневой папки <code>build</code> извлеките исходники заново.</p>
+        <p>В архиве отсутствует каталог <code>.git</code>. Если метаданные сборки не заданы явно, CMake укажет <code>unknown</code> в поле коммита. Версию библиотеки по-прежнему определяют её исходники.</p>
+      </article>
+
+      <article>
+        <h3>Проверки моста</h3>
+        <p><code>testDebugUnitTest</code> проверяет входные параметры, остановку и сборку фрагментов UTF-8. Для проверки JNI подключите устройство или запустите эмулятор. <code>NativeLibInstrumentedTest</code> создаёт тестовый GGUF, проверяет чтение метаданных, ошибки, обработку нескольких пакетов и потоковый ответ. Для отдельной копии исходников добавьте тот же параметр <code>-PllamaCppDir</code>.</p>
+        <pre><code class="language-powershell">.\gradlew.bat :native-llama:connectedDebugAndroidTest</code></pre>
+        <p>Для прогона <code>LocalModelsSmokeTest</code> укажите имена доступных тестовому приложению файлов через аргументы инструментальных тестов <code>qwenFile</code> и <code>gemmaFile</code>. Без обоих аргументов этот тест пропускается.</p>
+      </article>
+    </section>
+    <footer><a href="native-lib.md">Версия в Markdown</a></footer>
   </main>
 </body>
 </html>

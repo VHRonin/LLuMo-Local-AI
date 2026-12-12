@@ -1,6 +1,6 @@
 #pragma once
 
-#include "llama.h"
+#include "llama-cpp.h"
 #include "chat.h"
 
 #include <atomic>
@@ -79,8 +79,8 @@ public:
                           const PromptCallback & on_prompt, const TokenCallback & on_token);
 
 private:
-    std::unique_ptr<llama_model, decltype(&llama_model_free)> model{nullptr, llama_model_free};
-    std::unique_ptr<llama_context, decltype(&llama_free)> context{nullptr, llama_free};
+    llama_model_ptr model;
+    llama_context_ptr context;
     common_chat_templates_ptr chat_templates;
 };
 
